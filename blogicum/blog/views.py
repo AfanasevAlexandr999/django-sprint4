@@ -4,7 +4,6 @@ from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db.models import Count
-from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -27,9 +26,10 @@ def get_page(request, queryset):
     )
 
 
-def get_published_posts():
+def get_public_posts(queryset=None):
+    posts = Post.objects.all() if queryset is None else queryset
     return with_comment_count(
-        Post.objects.filter(
+        posts.filter(
             is_published=True,
             pub_date__lte=timezone.now(),
             category__is_published=True,
@@ -37,32 +37,39 @@ def get_published_posts():
     ).order_by('-pub_date')
 
 
-def can_view_post(post, user):
-    if user.is_authenticated and post.author_id == user.id:
-        return True
-    return (
-        post.is_published
-        and post.pub_date <= timezone.now()
-        and post.category is not None
-        and post.category.is_published
-    )
+def get_post_for_user(post_id, user):
+    if user.is_authenticated:
+        own_post = get_public_posts().filter(
+            pk=post_id,
+            author=user,
+        ).first()
+        if own_post is not None:
+            return own_post
+        own_post = (
+            with_comment_count(
+                Post.objects.select_related(
+                    'author', 'category', 'location'
+                )
+            )
+            .filter(pk=post_id, author=user)
+            .first()
+        )
+        if own_post is not None:
+            return own_post
+    return get_object_or_404(get_public_posts(), pk=post_id)
 
 
 def index(request):
-    page_obj = get_page(request, get_published_posts())
+    page_obj = get_page(request, get_public_posts())
     return render(request, 'blog/index.html', {'page_obj': page_obj})
 
 
 def post_detail(request, post_id):
-    post = get_object_or_404(
-        with_comment_count(
-            Post.objects.select_related('author', 'category', 'location')
-        ),
-        pk=post_id,
-    )
-    if not can_view_post(post, request.user):
-        raise Http404
+    post = get_post_for_user(post_id, request.user)
+    return render_post_detail(request, post)
 
+
+def render_post_detail(request, post):
     return render(
         request,
         'blog/detail.html',
@@ -80,7 +87,7 @@ def category_posts(request, category_slug):
         slug=category_slug,
         is_published=True,
     )
-    posts = get_published_posts().filter(category=category)
+    posts = get_public_posts().filter(category=category)
     page_obj = get_page(request, posts)
     return render(
         request,
@@ -91,18 +98,14 @@ def category_posts(request, category_slug):
 
 def profile(request, username):
     user = get_object_or_404(get_user_model(), username=username)
-    posts = Post.objects.filter(author=user).select_related(
-        'author',
-        'category',
-        'location',
-    )
     if not request.user.is_authenticated or request.user.id != user.id:
-        posts = posts.filter(
-            is_published=True,
-            pub_date__lte=timezone.now(),
-            category__is_published=True,
-        )
-    posts = with_comment_count(posts).order_by('-pub_date')
+        posts = get_public_posts().filter(author=user)
+    else:
+        posts = with_comment_count(
+            Post.objects.filter(author=user).select_related(
+                'author', 'category', 'location'
+            )
+        ).order_by('-pub_date')
     page_obj = get_page(request, posts)
     return render(
         request,
@@ -173,9 +176,11 @@ def post_delete(request, post_id):
 
 @login_required
 def add_comment(request, post_id):
-    post = get_object_or_404(Post, pk=post_id)
-    if not can_view_post(post, request.user):
-        raise Http404
+    post = get_post_for_user(post_id, request.user)
+    return handle_add_comment(request, post)
+
+
+def handle_add_comment(request, post):
     form = CommentForm(request.POST or None)
     if request.method == 'POST':
         if form.is_valid():
