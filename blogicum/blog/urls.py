@@ -40,7 +40,7 @@ urlpatterns = [
     path('category/<slug:category_slug>/', views.category_posts,
          name='category_posts'),
     path(
-        'profile/edit_profile/',
+        'edit_profile/',
         views.ProfileUpdateView.as_view(),
         name='edit_profile',
     ),
